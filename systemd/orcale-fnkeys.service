@@ -1,0 +1,25 @@
+[Unit]
+Description=Handle the Fn keys Hyprland and the Samsung EC between them drop
+# Three faults, one watcher, because all three need evdev or DBus directly:
+#   Fn+F5  KEY_TOUCHPAD_TOGGLE is evdev code 530, and Hyprland 0.56.2 does not
+#          dispatch keybinds for keycodes above 255 -- the keysym is present in
+#          the keymap and the bind is correct, it simply never fires.
+#   Fn+F11 handled inside the EC; emits no key event at all. Watches the
+#          power-profiles-daemon DBus signal so the change is visible.
+#   Fn+F10 camera privacy, arrives as SW_CAMERA_LENS_COVER, which libinput does
+#          not expose to compositors at all.
+# Full reasoning: ~/.local/bin/orcale-fnkeys
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/orcale-fnkeys
+Restart=always
+RestartSec=5
+# Blocks in select(), no polling. Still kept out of the way: this machine has
+# 8 GB soldered and exists to be a lightweight interface.
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=default.target

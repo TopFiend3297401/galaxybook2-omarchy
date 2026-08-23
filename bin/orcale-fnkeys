@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""orcale-fnkeys -- handle the Fn keys Hyprland and the EC between them drop.
+
+Three separate faults on Orcale (a Samsung NP955XED "Galaxy Book2 Pro" running
+Omarchy/Hyprland) all land here, because all three need to watch evdev or DBus
+directly rather than go through Hyprland's keybind system. Measured 2026-08-16.
+
+  Fn+F5 -- touchpad toggle
+      Emits KEY_TOUCHPAD_TOGGLE, evdev code 530. The session keymap DOES carry
+      the matching XF86TouchpadToggle keysym at xkb keycode 538 -- verified with
+      `xkbcli compile-keymap --layout gb | grep 'key <I538>'` -- and Omarchy's
+      stock bind is written correctly. It still never fires: Hyprland 0.56.2 does
+      not dispatch keybinds for keycodes above 255. So the key is read straight
+      off evdev here instead, which cannot be affected by keymap or compositor.
+
+      (There was a SECOND, independent bug behind this one: Omarchy's
+      `omarchy-toggle-touchpad` only disabled half the device. See
+      ~/.local/bin/orcale-toggle-touchpad, which this calls.)
+
+  Fn+F11 -- power profile
+      Handled entirely inside the Samsung EC. It cycles
+      /sys/firmware/acpi/platform_profile directly and power-profiles-daemon
+      follows; NO key event is emitted anywhere. Verified: pressing it moved the
+      profile quiet -> balanced with nothing on any input device. There is
+      nothing to bind, only something to announce.
+
+      Announced by poll(POLLPRI) on the sysfs attribute itself, NOT via
+      power-profiles-daemon's DBus signal. The first implementation used DBus and
+      the OSD lagged badly. Measured: for a change initiated in software, DBus
+      and sysfs both fire in ~300 ms -- so the DBus pipe was never the problem,
+      and the lag had to be power-profiles-daemon being slow to notice a change
+      it did not itself make. Watching the kernel attribute removes that daemon
+      from the path entirely, and reports all four platform profiles
+      (low-power/quiet/balanced/performance) rather than ppd's three.
+
+  Fn+F10 -- privacy (the "person with a padlock" keycap)
+      NOT a screen lock, despite the icon. It toggles Samsung's privacy function,
+      which surfaces as SW_CAMERA_LENS_COVER on the input device "Samsung Galaxy
+      Book Camera Lens Cover" and as the samsung-galaxybook firmware attribute
+      `block_recording`. libinput only exposes lid and tablet-mode switches, so
+      Hyprland cannot see this switch at all.
+
+      ⚠️ It blocks the CAMERA, and Orcale is Origin's camera satellite -- leaving
+      it blocked breaks that silently. Announcing it is the whole point.
+
+No polling: the process blocks in select() on the evdev descriptors and the DBus
+monitor pipe. That matters on a machine with 8 GB of soldered RAM whose entire
+job is to be a lightweight interface.
+"""
+import glob
+import os
+import select
+import struct
+import subprocess
+import sys
+import time
+
+EVENT_FMT = "llHHi"
+EVENT_SIZE = struct.calcsize(EVENT_FMT)
+EV_KEY, EV_SW = 0x01, 0x05
+
+KEY_TOUCHPAD_TOGGLE = 530
+SW_CAMERA_LENS_COVER = 0x09
+
+CAMERA_DEVICE_NAME = "Samsung Galaxy Book Camera Lens Cover"
+
+# One physical press can surface on more than one node; ignore repeats inside this.
+DEBOUNCE_S = 0.4
+
+PLATFORM_PROFILE = "/sys/firmware/acpi/platform_profile"
+
+# The EC cycles the kernel's platform profile, which has four values here
+# (`cat /sys/firmware/acpi/platform_profile_choices` -> low-power quiet balanced
+# performance). power-profiles-daemon collapses these to three, so reading the
+# kernel attribute says more, not less.
+PROFILE_LOOKS = {
+    "performance": ("\U000F04C5", "Performance"),  # nf-md-speedometer
+    "balanced": ("\U000F05D1", "Balanced"),        # nf-md-scale-balance
+    "quiet": ("\U000F032A", "Quiet"),              # nf-md-leaf
+    "low-power": ("\U000F032A", "Power saver"),    # nf-md-leaf
+}
+
+HOME = os.path.expanduser("~")
+TOGGLE_TOUCHPAD = os.path.join(HOME, ".local/bin/orcale-toggle-touchpad")
+
+
+def ensure_hyprland_env():
+    """Discover the Hyprland instance rather than relying on the service env.
+
+    The systemd user manager does not necessarily have
+    HYPRLAND_INSTANCE_SIGNATURE: Omarchy's hyprland.conf only pushes
+    WAYLAND_DISPLAY and XDG_CURRENT_DESKTOP into the activation environment.
+    Both hyprctl and omarchy-osd need the signature, so without this
+    every action here fails silently -- the worst possible failure mode for a
+    thing whose entire job is to make silent keys visible.
+    """
+    if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return
+    runtime = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    dirs = [d for d in glob.glob(f"{runtime}/hypr/*") if os.path.isdir(d)]
+    if dirs:
+        os.environ["HYPRLAND_INSTANCE_SIGNATURE"] = os.path.basename(
+            max(dirs, key=os.path.getmtime)
+        )
+
+
+def run(argv):
+    ensure_hyprland_env()
+    try:
+        subprocess.run(argv, timeout=10, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        pass  # never let a cosmetic failure take the watcher down
+
+
+def osd(icon, message):
+    """Raise Omarchy's on-screen display.
+
+    Rewritten 2026-08-23 for Omarchy 4 "Quattro", which removed swayosd
+    outright -- the package is gone from the system and `omarchy-swayosd-client`
+    with it, so every call here had been failing silently. That is exactly the
+    failure mode this whole service exists to prevent, and it is why F10 and F11
+    went quiet after the upgrade while still working underneath.
+
+    The replacement is a Quickshell panel plugin (omarchy.osd) driven by
+    `omarchy-osd`, which forwards a JSON payload over `omarchy-shell -q osd
+    show`. Icons resolve BY NAME against a small table in
+    shell/plugins/osd/OsdModel.js; any unrecognised string is passed through and
+    rendered verbatim, which is how the raw Nerd Font glyphs below work. Named
+    icons are preferred where one exists ("touchpad", "brightness") so this
+    tracks the system look; camera and power-profile have no named icon, hence
+    the explicit codepoints. All are confirmed present in JetBrainsMono Nerd
+    Font, the shell's font.
+    """
+    run(["omarchy-osd", "-i", icon, "-m", message])
+
+
+def open_inputs():
+    """Open every input node, remembering which one is the lens-cover switch."""
+    fds, camera_fd = {}, None
+    for path in sorted(glob.glob("/dev/input/event*")):
+        base = os.path.basename(path)
+        try:
+            name = open(f"/sys/class/input/{base}/device/name").read().strip()
+        except OSError:
+            name = "?"
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError:
+            continue
+        fds[fd] = name
+        if name == CAMERA_DEVICE_NAME:
+            camera_fd = fd
+    return fds, camera_fd
+
+
+def open_platform_profile():
+    """Open the profile attribute for poll(POLLPRI) notification.
+
+    sysfs attributes that the kernel calls sysfs_notify() on report readiness as
+    an *exceptional* condition, not a readable one -- hence the third list in
+    select(). The attribute must be read once up front, otherwise it starts in
+    the ready state and would fire immediately on the first poll.
+    """
+    try:
+        fd = os.open(PLATFORM_PROFILE, os.O_RDONLY)
+    except OSError:
+        return None
+    os.read(fd, 64)
+    return fd
+
+
+def read_platform_profile(fd):
+    os.lseek(fd, 0, os.SEEK_SET)
+    return os.read(fd, 64).decode(errors="replace").strip()
+
+
+def main():
+    ensure_hyprland_env()
+
+    fds, camera_fd = open_inputs()
+    if not fds:
+        print("no readable input devices -- is this user in the 'input' group?",
+              file=sys.stderr)
+        return 1
+    if camera_fd is None:
+        print(f"warning: no input device named {CAMERA_DEVICE_NAME!r}", file=sys.stderr)
+
+    profile_fd = open_platform_profile()
+    if profile_fd is None:
+        print(f"warning: cannot open {PLATFORM_PROFILE}", file=sys.stderr)
+
+    print(f"watching {len(fds)} input devices + platform_profile", flush=True)
+
+    last_fired = 0.0
+
+    while True:
+        xlist = [profile_fd] if profile_fd is not None else []
+        try:
+            ready, _, urgent = select.select(list(fds), [], xlist, 30)
+        except (OSError, ValueError):
+            time.sleep(1)
+            continue
+
+        if profile_fd in urgent:
+            profile = read_platform_profile(profile_fd)
+            icon, label = PROFILE_LOOKS.get(
+                profile, ("\U000F05D1", profile or "Unknown")
+            )
+            osd(icon, label)
+
+        for src in ready:
+            try:
+                data = os.read(src, EVENT_SIZE * 32)
+            except OSError:
+                continue
+
+            for off in range(0, len(data) - EVENT_SIZE + 1, EVENT_SIZE):
+                _, _, etype, code, value = struct.unpack(
+                    EVENT_FMT, data[off:off + EVENT_SIZE]
+                )
+
+                if etype == EV_KEY and code == KEY_TOUCHPAD_TOGGLE and value == 1:
+                    now = time.monotonic()
+                    if now - last_fired < DEBOUNCE_S:
+                        continue
+                    last_fired = now
+                    run([TOGGLE_TOUCHPAD])
+
+                elif etype == EV_SW and code == SW_CAMERA_LENS_COVER:
+                    if value:
+                        osd("\U000F05DF", "Camera blocked")   # nf-md-camera-off
+                    else:
+                        osd("\U000F0100", "Camera enabled")   # nf-md-camera
+
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        pass

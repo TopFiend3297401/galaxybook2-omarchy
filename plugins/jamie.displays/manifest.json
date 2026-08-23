@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "jamie.displays",
+  "name": "Displays",
+  "version": "1.0.0",
+  "author": "Jamie Dean",
+  "license": "MIT",
+  "description": "Fn+F4 display switcher: extend, mirror, or external-only",
+  "kinds": [
+    "panel"
+  ],
+  "keepLoaded": true,
+  "entryPoints": {
+    "panel": "Displays.qml"
+  }
+}

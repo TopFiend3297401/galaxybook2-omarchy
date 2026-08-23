@@ -1,0 +1,123 @@
+#!/bin/bash
+#
+# orcale-brightness -- display dimming for Orcale's AMOLED panel, via gamma.
+#
+# WHY THIS EXISTS
+#   Orcale's panel is a Samsung ATNA56YX02-1, which is AMOLED. An OLED has no
+#   backlight lamp, so the intel_backlight PWM interface that the Fn brightness
+#   keys normally drive controls nothing here. This is not a software fault:
+#   writes to /sys/class/backlight/intel_backlight/brightness are accepted by the
+#   kernel and actual_brightness follows them, but the panel ignores the result.
+#   Measured 2026-08-16: 65535 -> 16384 with no visible change whatsoever.
+#
+#   On an OLED each pixel emits its own light, so lowering the gamma ramp is
+#   genuine dimming -- less light and less power, not a grey overlay. That is
+#   what this does, via hyprsunset's gamma filter.
+#
+#   The proper hardware fix would be to make i915 drive brightness over the eDP
+#   AUX channel (DPCD) instead of PWM -- kernel parameter
+#   i915.enable_dpcd_backlight -- which needs a UKI rebuild and a reboot. This
+#   script is the userspace route, chosen first because it needs neither.
+#
+# STATE LIVES IN ~/.local/state, NOT /run
+#   Deliberate. The keyboard-backlight work in August 2026 was bitten by
+#   brightnessctl keeping its saved value in /run/user/1000 (tmpfs), which is
+#   wiped on logout -- so the restore silently restored nothing. Persist here.
+#
+# USAGE
+#   orcale-brightness            # +5%
+#   orcale-brightness +5%        # relative up
+#   orcale-brightness 5%-        # relative down
+#   orcale-brightness 50%        # absolute
+#   orcale-brightness restore    # re-apply the saved level (used at login)
+#   orcale-brightness get        # print the current level
+
+set -euo pipefail
+
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/orcale-brightness"
+STATE_FILE="$STATE_DIR/gamma"
+
+# Floor is 10, not 0: gamma 0 is a black screen with no way to see the OSD that
+# would tell you how to get back. Ceiling is 100 = the panel's native output.
+MIN=10
+MAX=100
+
+mkdir -p "$STATE_DIR"
+
+read_level() {
+  local v
+  v="$(cat "$STATE_FILE" 2>/dev/null || true)"
+  [[ $v =~ ^[0-9]+$ ]] || v=$MAX
+  ((v < MIN)) && v=$MIN
+  ((v > MAX)) && v=$MAX
+  printf '%s' "$v"
+}
+
+ensure_hyprsunset() {
+  pgrep -x hyprsunset >/dev/null && return 0
+  setsid uwsm-app -- hyprsunset >/dev/null 2>&1 &
+  # Wait for the IPC socket rather than sleeping a fixed guess.
+  local i
+  for i in {1..40}; do
+    if pgrep -x hyprsunset >/dev/null && hyprctl hyprsunset identity >/dev/null 2>&1; then
+      # `identity` ONLY here, on the launch we performed ourselves. hyprsunset's
+      # own default is 6000K, which Omarchy judges to apply a visible tint --
+      # identity is the no-colour-change state, and this panel is the reason
+      # Jamie keeps this laptop, so it must not be tinted. Applying it BEFORE the
+      # gamma below also makes the ordering safe whether or not identity resets
+      # gamma, which was never cleanly measured.
+      #
+      # Never apply identity on a later invocation: it would silently cancel
+      # `omarchy toggle nightlight`, which works by setting temperature 4000.
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+
+current="$(read_level)"
+step="${1:-+5%}"
+
+case "$step" in
+  get)
+    printf '%s\n' "$current"
+    exit 0
+    ;;
+  restore)
+    target="$current"
+    ;;
+  +*%)
+    target=$((current + ${step//[+%]/}))
+    ;;
+  *%-)
+    target=$((current - ${step//[%-]/}))
+    ;;
+  *%)
+    target=${step%\%}
+    ;;
+  *)
+    printf 'orcale-brightness: unrecognised argument %q\n' "$step" >&2
+    exit 64
+    ;;
+esac
+
+((target < MIN)) && target=$MIN
+((target > MAX)) && target=$MAX
+
+ensure_hyprsunset || {
+  notify-send -u critical "Brightness" "hyprsunset would not start" 2>/dev/null || true
+  exit 1
+}
+
+hyprctl hyprsunset gamma "$target" >/dev/null
+printf '%s\n' "$target" >"$STATE_FILE"
+
+# Reuse Omarchy's OSD so this looks identical to stock brightness control.
+# Skipped on restore so logging in doesn't throw an OSD on screen.
+#
+# Omarchy 4 "Quattro" (2026-08-22) deleted swayosd, so `omarchy-swayosd-brightness`
+# no longer exists; the Quickshell OSD takes its place. Pass -p (progress) with NO
+# -m: OsdModel.js only draws the progress bar when the message is empty, so adding
+# a message here would silently turn the bar back into a plain toast.
+[[ $step == restore ]] || omarchy-osd -i brightness -p "$target" >/dev/null 2>&1 || true

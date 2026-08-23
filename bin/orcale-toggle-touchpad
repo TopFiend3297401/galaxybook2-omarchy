@@ -1,0 +1,91 @@
+#!/bin/bash
+#
+# orcale-toggle-touchpad -- enable/disable/toggle the touchpad, BOTH halves of it.
+#
+# WHY THIS EXISTS
+#   Orcale's touchpad is a ZNT0001:00 14E5:650E, and it presents *two* input
+#   nodes from the one physical device:
+#
+#       ZNT0001:00 14E5:650E Touchpad   event8, absolute  -> hyprctl: ...-touchpad
+#       ZNT0001:00 14E5:650E Mouse      event7, relative  -> hyprctl: ...-mouse
+#
+#   Omarchy's own `omarchy-toggle-touchpad` finds its device via
+#   `omarchy-hw-touchpad`, which selects on `test("touchpad|trackpad"; "i")` --
+#   so it only ever disables the first one. The `Mouse` node stays live and keeps
+#   moving the cursor and clicking, which is why Fn+F5 looked completely dead
+#   here: the key works, the XF86TouchpadToggle keysym is correct, the bind fires,
+#   the script runs, and the pointer carries on regardless.
+#
+#   Measured 2026-08-16. This is an upstream Omarchy bug on this hardware, not a
+#   configuration mistake.
+#
+# PERSISTENCE
+#   State is written to the same file Omarchy uses,
+#   ~/.local/state/omarchy/toggles/hypr/touchpad-disabled.lua, because
+#   Omarchy's default/hypr/toggles.lua requires every *.lua in that directory on
+#   reload. Sharing the path keeps one source of truth rather than two files
+#   disagreeing. The difference is that this writes a device line for BOTH nodes.
+#
+#   Updated 2026-08-23 for Omarchy 4 "Quattro": the toggle directory is Lua now,
+#   not hyprlang, and the upstream toggle moved to `omarchy-toggle-input-device`.
+#   That rewrite did NOT fix the dual-node bug -- it still resolves the device
+#   through `omarchy-hw-touchpad`, which still matches only /touchpad|trackpad/i
+#   and so still leaves the Mouse node live. Re-verified on Quattro 2026-08-23.
+
+set -euo pipefail
+
+STATE_CONF="$HOME/.local/state/omarchy/toggles/hypr/touchpad-disabled.lua"
+# Omarchy 4 "Quattro" moved this directory from hyprlang .conf to Lua: it is
+# now walked by default/hypr/toggles.lua, which requires *.lua and ignores
+# .conf outright. A stale .conf left here is silently dead, so clear it.
+rm -f "${STATE_CONF%.lua}.conf"
+
+# Find every Hyprland pointer belonging to the physical touchpad. Derive the base
+# name from the touchpad node rather than hardcoding it, so a replacement device
+# or a renamed node does not silently break this.
+mapfile -t devices < <(
+  hyprctl devices -j | jq -r '
+    ([.mice[].name] | map(select(test("touchpad|trackpad"; "i"))) | first // empty) as $tp
+    | if $tp == null then empty
+      else ($tp | sub("-(touchpad|trackpad)$"; "")) as $base
+        | [.mice[].name] | map(select(startswith($base))) | .[]
+      end
+  '
+)
+
+if ((${#devices[@]} == 0)); then
+  echo "No touchpad device found" >&2
+  exit 1
+fi
+
+enable() {
+  local d
+  for d in "${devices[@]}"; do
+    hyprctl eval "hl.device({ name = \"$d\", enabled = true })" >/dev/null
+  done
+  rm -f "$STATE_CONF"
+  omarchy-osd -i touchpad -m "Touchpad enabled" >/dev/null 2>&1 || true
+}
+
+disable() {
+  local d
+  mkdir -p "$(dirname "$STATE_CONF")"
+  : >"$STATE_CONF"
+  for d in "${devices[@]}"; do
+    hyprctl eval "hl.device({ name = \"$d\", enabled = false })" >/dev/null
+    printf 'hl.device({ name = "%s", enabled = false })\n' "$d" >>"$STATE_CONF"
+  done
+  omarchy-osd -i touchpad -m "Touchpad disabled" >/dev/null 2>&1 || true
+}
+
+case "${1:-toggle}" in
+  on) enable ;;
+  off) disable ;;
+  status) [[ -f $STATE_CONF ]] && echo disabled || echo enabled ;;
+  devices) printf '%s\n' "${devices[@]}" ;;
+  toggle) [[ -f $STATE_CONF ]] && enable || disable ;;
+  *)
+    printf 'orcale-toggle-touchpad: unrecognised argument %q\n' "$1" >&2
+    exit 64
+    ;;
+esac
