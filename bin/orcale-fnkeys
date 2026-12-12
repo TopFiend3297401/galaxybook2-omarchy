@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """orcale-fnkeys -- handle the Fn keys Hyprland and the EC between them drop.
 
-Three separate faults on Orcale (a Samsung NP955XED "Galaxy Book2 Pro" running
+Three separate faults on this laptop (a Samsung NP955XED "Galaxy Book2 Pro" running
 Omarchy/Hyprland) all land here, because all three need to watch evdev or DBus
 directly rather than go through Hyprland's keybind system. Measured 2026-08-16.
 
@@ -40,8 +40,8 @@ directly rather than go through Hyprland's keybind system. Measured 2026-08-16.
       `block_recording`. libinput only exposes lid and tablet-mode switches, so
       Hyprland cannot see this switch at all.
 
-      ⚠️ It blocks the CAMERA, and Orcale is Origin's camera satellite -- leaving
-      it blocked breaks that silently. Announcing it is the whole point.
+      ⚠️ It blocks the CAMERA, and leaving
+      it blocked breaks video calls silently. Announcing it is the whole point.
 
 No polling: the process blocks in select() on the evdev descriptors and the DBus
 monitor pipe. That matters on a machine with 8 GB of soldered RAM whose entire

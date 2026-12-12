@@ -92,8 +92,8 @@ cat <<'NOTE'
 
     hyprctl reload && hyprctl configerrors
 
-  Fn+F9's on-screen display needs the companion keepalive service:
-    https://github.com/TopFiend3297401/kbd-backlight-keepalive
+  Fn+F9 (keyboard backlight) has no key event, so its on-screen display needs
+  a separate service that samples the LED value; it is not included here.
 
   Mission Control on a three-finger swipe up:
     https://github.com/TopFiend3297401/omarchy-spaces

@@ -101,11 +101,44 @@ raises the Omarchy OSD.
 > **F9 cannot be done that way.** The LED class never calls `sysfs_notify()`, so its `brightness`
 > attribute supports no `poll()` at all — measured: zero `POLLPRI` wakeups in 8 seconds while the
 > value was being written every second. It can only be sampled, and a read costs **~740 µs**
-> because the `samsung-galaxybook` driver goes out to ACPI for it. So F9's OSD is raised from the
-> [keepalive service](https://github.com/TopFiend3297401/kbd-backlight-keepalive), which already
-> reads that value every second and gets the change detection for free.
+> because the `samsung-galaxybook` driver goes out to ACPI for it. So F9's OSD needs
+> a separate service that already reads that value every second and gets the change detection
+> for free; it is not part of this repo.
 
-## Install
+## How it fits
+
+```mermaid
+flowchart LR
+  subgraph Kernel["Kernel and firmware"]
+    evdev["/dev/input/event*<br/>Fn+F1, F4, F5, F10"]
+    sysfs["sysfs<br/>platform_profile, kbd_backlight"]
+  end
+  subgraph Fixes["This repo (user space, no root)"]
+    fn["bin/orcale-fnkeys<br/>systemd user service"]
+    br["bin/orcale-brightness"]
+    tp["bin/orcale-toggle-touchpad"]
+    disp["plugins/jamie.displays<br/>Fn+F4 switcher (QML)"]
+    bind["hypr/*.lua<br/>keybinds you merge"]
+  end
+  subgraph Omarchy["Omarchy 4 / Hyprland"]
+    osd["omarchy-osd"]
+    sunset["hyprsunset<br/>gamma"]
+    hypr["Hyprland"]
+  end
+  evdev --> fn
+  sysfs --> fn
+  fn -- "F5" --> tp
+  fn -- "announce" --> osd
+  bind -- "brightness keys" --> br
+  bind -- "F1, F4" --> disp
+  br --> sunset
+  br --> osd
+  tp --> hypr
+```
+
+## Quick start
+
+Prerequisites: a Samsung Galaxy Book2 Pro, Omarchy 4.0+ (Hyprland, `omarchy-osd`), `jq`.
 
 ```bash
 git clone https://github.com/TopFiend3297401/galaxybook2-omarchy.git
@@ -131,8 +164,7 @@ no root, and does nothing at all without it.
 | `hypr/*.lua` | config fragments to merge |
 | `docs/FINDINGS.md` | the full measurement log, including the dead ends |
 
-> `orcale` is the author's hostname; the scripts are hardware-generic and the name is only
-> a prefix. Renaming them is safe if you update `bin/orcale-fnkeys`'s `TOGGLE_TOUCHPAD` path
+> `orcale` is only a name prefix; the scripts are hardware-generic. Renaming them is safe if you update `bin/orcale-fnkeys`'s `TOGGLE_TOUCHPAD` path
 > and the two `hypr/` fragments.
 
 ## Companion
@@ -142,4 +174,4 @@ compositor plugin: **[omarchy-spaces](https://github.com/TopFiend3297401/omarchy
 
 ## Licence
 
-MIT — see [LICENSE](LICENSE).
+MIT, see [`LICENSE`](LICENSE). No third-party code is vendored.

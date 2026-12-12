@@ -3,7 +3,7 @@
 # orcale-toggle-touchpad -- enable/disable/toggle the touchpad, BOTH halves of it.
 #
 # WHY THIS EXISTS
-#   Orcale's touchpad is a ZNT0001:00 14E5:650E, and it presents *two* input
+#   This laptop's touchpad is a ZNT0001:00 14E5:650E, and it presents *two* input
 #   nodes from the one physical device:
 #
 #       ZNT0001:00 14E5:650E Touchpad   event8, absolute  -> hyprctl: ...-touchpad

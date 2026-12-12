@@ -1,9 +1,9 @@
 #!/bin/bash
 #
-# orcale-brightness -- display dimming for Orcale's AMOLED panel, via gamma.
+# orcale-brightness -- display dimming for This laptop's AMOLED panel, via gamma.
 #
 # WHY THIS EXISTS
-#   Orcale's panel is a Samsung ATNA56YX02-1, which is AMOLED. An OLED has no
+#   This laptop's panel is a Samsung ATNA56YX02-1, which is AMOLED. An OLED has no
 #   backlight lamp, so the intel_backlight PWM interface that the Fn brightness
 #   keys normally drive controls nothing here. This is not a software fault:
 #   writes to /sys/class/backlight/intel_backlight/brightness are accepted by the
@@ -63,7 +63,7 @@ ensure_hyprsunset() {
       # `identity` ONLY here, on the launch we performed ourselves. hyprsunset's
       # own default is 6000K, which Omarchy judges to apply a visible tint --
       # identity is the no-colour-change state, and this panel is the reason
-      # Jamie keeps this laptop, so it must not be tinted. Applying it BEFORE the
+      # the owner keeps this laptop, so it must not be tinted. Applying it BEFORE the
       # gamma below also makes the ordering safe whether or not identity resets
       # gamma, which was never cleanly measured.
       #
